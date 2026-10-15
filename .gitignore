@@ -1,0 +1,30 @@
+# Segredos e variáveis de ambiente locais
+.env
+*.env
+*.env.*
+!.env.example
+*.secret
+
+# Arquivos temporários de pareamento e mídias
+latest_qr.json
+qr_res.json
+qrcode.html
+qrcode.png
+*.png
+*.jpg
+*.jpeg
+*.ogg
+*.mp3
+*.wav
+*.pdf
+
+# Python e caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Wrangler e SO
+.wrangler/
+.DS_Store

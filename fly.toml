@@ -1,0 +1,45 @@
+app = 'automatrix-evolution-wa'
+primary_region = 'gru'
+
+[build]
+  image = 'evoapicloud/evolution-api:v2.3.7'
+
+[env]
+  SERVER_TYPE = 'http'
+  SERVER_PORT = '8080'
+  SERVER_URL = 'https://automatrix-evolution-wa.fly.dev'
+  CORS_ORIGIN = '*'
+  CORS_METHODS = 'POST,GET,PUT,DELETE'
+  CORS_CREDENTIALS = 'true'
+  LOG_LEVEL = 'INFO'
+  LOG_COLOR = 'true'
+  CONFIG_SESSION_PHONE_CLIENT = 'Automatrix WhatsApp'
+  CONFIG_SESSION_PHONE_NAME = 'Chrome'
+  AUTHENTICATION_TYPE = 'apikey'
+  AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES = 'true'
+  DATABASE_ENABLED = 'true'
+  DATABASE_PROVIDER = 'postgresql'
+  DATABASE_SAVE_DATA_INSTANCE = 'true'
+  DATABASE_SAVE_DATA_NEW_MESSAGE = 'true'
+  DATABASE_SAVE_MESSAGE_UPDATE = 'true'
+  DATABASE_SAVE_DATA_CONTACTS = 'true'
+  DATABASE_SAVE_DATA_CHATS = 'true'
+  CACHE_REDIS_ENABLED = 'false'
+  CACHE_LOCAL_ENABLED = 'true'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'off'
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ['app']
+
+[[mounts]]
+  source = 'evolution_data'
+  destination = '/evolution/instances'
+
+[[vm]]
+  memory = '1024mb'
+  cpu_kind = 'shared'
+  cpus = 1
