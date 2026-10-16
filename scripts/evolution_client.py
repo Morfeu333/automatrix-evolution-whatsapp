@@ -1,48 +1,52 @@
 #!/usr/bin/env python3
 """
-Evolution API Client CLI for Automatrix
-Controls WhatsApp via https://automatrix-evolution-wa.fly.dev
+Evolution API Client CLI — Automatrix
+Gerenciador completo de instâncias, chats, mensagens e mídias do WhatsApp.
 """
 
-import sys
 import os
+import sys
 import json
-import argparse
 import base64
+import argparse
 import urllib.request
-import urllib.parse
+import urllib.error
 from pathlib import Path
 
 CONFIG_PATH = Path.home() / ".config" / "automatrix" / "evolution.env"
 
 def load_config():
-    config = {
-        "EVOLUTION_BASE_URL": "https://automatrix-evolution-wa.fly.dev",
-        "EVOLUTION_API_KEY": "",
-        "EVOLUTION_INSTANCE": "automatrix-wa"
-    }
-    if CONFIG_PATH.exists():
-        with open(CONFIG_PATH, "r") as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    config[k.strip()] = v.strip().strip("\"'")
-    # Allow environment override
-    for k in config:
-        if k in os.environ:
-            config[k] = os.environ[k]
+    if not CONFIG_PATH.exists():
+        print(f"Erro: Arquivo de configuração não encontrado em {CONFIG_PATH}", file=sys.stderr)
+        sys.exit(1)
+    
+    config = {}
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, val = line.split("=", 1)
+                config[key.strip()] = val.strip().strip('"').strip("'")
+    
+    required = ["EVOLUTION_BASE_URL", "EVOLUTION_API_KEY", "EVOLUTION_INSTANCE"]
+    for req in required:
+        if req not in config:
+            print(f"Erro: Variável obrigatória '{req}' ausente em {CONFIG_PATH}", file=sys.stderr)
+            sys.exit(1)
+            
     return config
 
 def make_request(endpoint, method="GET", payload=None, config=None):
     if not config:
         config = load_config()
-    url = f"{config['EVOLUTION_BASE_URL'].rstrip('/')}{endpoint}"
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    
+    url = f"{config['EVOLUTION_BASE_URL']}{endpoint}"
     headers = {
         "apikey": config["EVOLUTION_API_KEY"],
         "Content-Type": "application/json"
     }
+    
+    data = json.dumps(payload).encode("utf-8") if payload else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -59,6 +63,106 @@ def cmd_status(args, config):
     res = make_request(f"/instance/connectionState/{instance}", config=config)
     print(json.dumps(res, indent=2, ensure_ascii=False))
 
+def cmd_instances(args, config):
+    res = make_request("/instance/fetchInstances", config=config)
+    if isinstance(res, list):
+        print(f"Total de instâncias: {len(res)}")
+        print("-" * 75)
+        for inst in res:
+            name = inst.get("name") or inst.get("instanceName")
+            status = inst.get("connectionStatus") or inst.get("status")
+            owner = inst.get("ownerJid") or inst.get("number") or "Não conectado"
+            integration = inst.get("integration", "WHATSAPP-BAILEYS")
+            print(f"• {name:20} | Status: {status:12} | Número: {owner:25} | ({integration})")
+    else:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+
+def cmd_create_instance(args, config):
+    payload = {
+        "instanceName": args.name,
+        "token": "",
+        "qrcode": not bool(args.number),
+        "integration": "WHATSAPP-BAILEYS"
+    }
+    if args.number:
+        clean_num = args.number.replace("+", "").replace("-", "").replace(" ", "")
+        payload["number"] = clean_num
+
+    print(f"Criando instância '{args.name}'...")
+    res = make_request("/instance/create", method="POST", payload=payload, config=config)
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    
+    # Se gerou qrcode ou pairing code direto
+    if "qrcode" in res and isinstance(res["qrcode"], dict):
+        qr_b64 = res["qrcode"].get("base64")
+        code = res["qrcode"].get("code")
+        pairing = res["qrcode"].get("pairingCode")
+        if pairing:
+            print(f"\n🔑 Código de Conexão (Pairing Code): {pairing}")
+        if qr_b64:
+            clean_b64 = qr_b64.split(",")[-1]
+            out_file = Path(f"/tmp/qrcode_{args.name}.png")
+            with open(out_file, "wb") as f:
+                f.write(base64.b64decode(clean_b64))
+            print(f"📱 QR Code salvo em: {out_file.resolve()}")
+
+def cmd_connect(args, config):
+    instance = args.name
+    endpoint = f"/instance/connect/{instance}"
+    if args.number:
+        clean_num = args.number.replace("+", "").replace("-", "").replace(" ", "")
+        endpoint += f"?number={clean_num}"
+
+    print(f"Solicitando conexão para instância '{instance}'...")
+    res = make_request(endpoint, config=config)
+    
+    # Exibe informações de conexão
+    pairing = res.get("pairingCode")
+    base64_qr = res.get("base64")
+    code = res.get("code")
+    state = res.get("instance", {}).get("state") or res.get("state")
+    
+    if state == "open":
+        print(f"✅ Instância '{instance}' já está conectada e aberta!")
+        return
+
+    if pairing:
+        print("\n" + "="*50)
+        print(f"🔑 CÓDIGO DE PAREAMENTO (8 DÍGITOS): {pairing}")
+        print("="*50)
+        print("No WhatsApp: Menu (3 pontos) -> Aparelhos conectados -> Conectar aparelho -> Conectar com número de telefone -> Digite este código.")
+    
+    if base64_qr:
+        clean_b64 = base64_qr.split(",")[-1]
+        out_file = Path(f"/tmp/qrcode_{instance}.png")
+        with open(out_file, "wb") as f:
+            f.write(base64.b64decode(clean_b64))
+        print("\n" + "="*50)
+        print(f"📱 QR CODE SALVO EM: {out_file.resolve()}")
+        print("="*50)
+        print("Abra a imagem e escaneie com seu WhatsApp (Aparelhos conectados -> Conectar aparelho).")
+
+    if not pairing and not base64_qr:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+
+def cmd_delete_instance(args, config):
+    instance = args.name
+    print(f"Deletando instância '{instance}'...")
+    res = make_request(f"/instance/delete/{instance}", method="DELETE", config=config)
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+def cmd_logout_instance(args, config):
+    instance = args.name
+    print(f"Desconectando WhatsApp da instância '{instance}'...")
+    res = make_request(f"/instance/logout/{instance}", method="DELETE", config=config)
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+def cmd_restart_instance(args, config):
+    instance = args.name
+    print(f"Reiniciando instância '{instance}'...")
+    res = make_request(f"/instance/restart/{instance}", method="PUT", config=config)
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
 def cmd_chats(args, config):
     instance = args.instance or config["EVOLUTION_INSTANCE"]
     payload = {"where": {}}
@@ -68,7 +172,6 @@ def cmd_chats(args, config):
         if args.search:
             q = args.search.lower()
             filtered = [c for c in res if q in (c.get("name") or "").lower() or q in (c.get("remoteJid") or "").lower()]
-        
         limit = args.limit or 25
         print(f"Total encontrado: {len(filtered)} (mostrando até {limit})")
         print("-" * 75)
@@ -76,17 +179,15 @@ def cmd_chats(args, config):
             name = c.get("name") or c.get("pushName") or "Sem Nome"
             jid = c.get("remoteJid") or c.get("id")
             unread = c.get("unreadCount", 0)
-            is_group = "@g.us" in str(jid)
-            prefix = "[GRUPO]" if is_group else "[CONTATO]"
-            unread_flag = f"({unread} não lidas)" if unread else ""
-            print(f"{prefix:9} {name[:35]:35} | {jid} {unread_flag}")
+            unread_str = f"({unread} não lidas)" if unread else ""
+            print(f"{name[:35]:35} | {jid:30} {unread_str}")
     else:
         print(json.dumps(res, indent=2, ensure_ascii=False))
 
 def cmd_messages(args, config):
     instance = args.instance or config["EVOLUTION_INSTANCE"]
     jid = args.jid
-    if not ("@" in jid):
+    if "@" not in jid:
         jid = f"{jid}@s.whatsapp.net"
     
     payload = {
@@ -98,21 +199,24 @@ def cmd_messages(args, config):
         "limit": args.limit or 20
     }
     res = make_request(f"/chat/findMessages/{instance}", method="POST", payload=payload, config=config)
-    records = []
+    messages = []
     if isinstance(res, dict):
         if "messages" in res and isinstance(res["messages"], dict):
-            records = res["messages"].get("records", [])
+            messages = res["messages"].get("records", [])
         elif "records" in res:
-            records = res.get("records", [])
+            messages = res.get("records", [])
     elif isinstance(res, list):
-        records = res
-
-    print(f"Mensagens em {jid} ({len(records)} mensagens):")
+        messages = res
+    
+    print(f"Mensagens em {jid} ({len(messages)} mensagens):")
     print("-" * 75)
-    for m in reversed(records):
-        sender = m.get("pushName") or ("Você" if m.get("key", {}).get("fromMe") else m.get("key", {}).get("participant", "Outro"))
-        msg_id = m.get("key", {}).get("id")
+    for m in reversed(messages):
+        key = m.get("key", {})
+        from_me = key.get("fromMe", False)
+        sender = "Você" if from_me else (m.get("pushName") or "Contato")
+        msg_id = key.get("id")
         msg_type = m.get("messageType", "")
+        
         body = ""
         msg_obj = m.get("message", {}) or {}
         if "conversation" in msg_obj:
@@ -144,7 +248,6 @@ def cmd_send_text(args, config):
         "number": number,
         "text": args.text
     }
-    # If sending to a group, send via /message/sendText with recipient
     res = make_request(f"/message/sendText/{instance}", method="POST", payload=payload, config=config)
     print(json.dumps(res, indent=2, ensure_ascii=False))
 
@@ -224,7 +327,6 @@ def cmd_download_media(args, config):
 
 def cmd_groups(args, config):
     instance = args.instance or config["EVOLUTION_INSTANCE"]
-    # Fetch from findChats filtering @g.us
     payload = {"where": {}}
     res = make_request(f"/chat/findChats/{instance}", method="POST", payload=payload, config=config)
     if isinstance(res, list):
@@ -252,6 +354,37 @@ def main():
     # status
     sub = subparsers.add_parser("status", help="Verifica status da instância")
     sub.set_defaults(func=cmd_status)
+
+    # instances
+    sub = subparsers.add_parser("instances", help="Lista todas as instâncias existentes")
+    sub.set_defaults(func=cmd_instances)
+
+    # create-instance
+    sub = subparsers.add_parser("create-instance", help="Cria uma nova instância")
+    sub.add_argument("name", help="Nome da nova instância")
+    sub.add_argument("--number", help="Número com DDI para pairing code (ex: 5511999999999)")
+    sub.set_defaults(func=cmd_create_instance)
+
+    # connect
+    sub = subparsers.add_parser("connect", help="Gera QR Code ou Pairing Code para conectar")
+    sub.add_argument("name", help="Nome da instância a conectar")
+    sub.add_argument("--number", help="Número com DDI para gerar Pairing Code de 8 dígitos")
+    sub.set_defaults(func=cmd_connect)
+
+    # delete-instance
+    sub = subparsers.add_parser("delete-instance", help="Deleta uma instância")
+    sub.add_argument("name", help="Nome da instância a deletar")
+    sub.set_defaults(func=cmd_delete_instance)
+
+    # logout-instance
+    sub = subparsers.add_parser("logout-instance", help="Desconecta WhatsApp da instância")
+    sub.add_argument("name", help="Nome da instância")
+    sub.set_defaults(func=cmd_logout_instance)
+
+    # restart-instance
+    sub = subparsers.add_parser("restart-instance", help="Reinicia a instância")
+    sub.add_argument("name", help="Nome da instância")
+    sub.set_defaults(func=cmd_restart_instance)
 
     # chats
     sub = subparsers.add_parser("chats", help="Lista conversas recentes")
